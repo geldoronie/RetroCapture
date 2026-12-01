@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -39,6 +40,7 @@ public:
         int         statusCode  = 0;       // HTTP status, 0 if no response
         std::string body;
         std::string retryAfter;            // value of Retry-After header, empty if absent
+        std::string location;              // value of Location header (redirects are not followed)
         std::string error;                 // human-readable failure when ok==false
     };
 
@@ -58,7 +60,34 @@ public:
          * No effect on plain http:// URLs.
          */
         bool insecureSkipVerify = false;
+        /// Accept header. GitHub's REST API wants
+        /// "application/vnd.github+json".
+        std::string accept      = "application/json";
     };
+
+    struct DownloadResult
+    {
+        bool        ok         = false;
+        int         statusCode = 0;   // final status after redirects
+        uint64_t    bytes      = 0;   // bytes written to the file
+        std::string error;
+    };
+
+    /// Progress callback for download(): bytes written so far and the
+    /// Content-Length (0 when unknown). Return false to cancel.
+    using ProgressFn = std::function<bool(uint64_t done, uint64_t total)>;
+
+    /**
+     * @brief Stream a GET response body to `destPath`, following up to
+     *        8 redirects (GitHub release assets redirect to a CDN).
+     *
+     * The file is created or truncated. On failure it may hold a partial
+     * body; the caller removes it. TLS is verified as in send().
+     */
+    static DownloadResult download(const std::string &url,
+                                   const std::string &destPath,
+                                   const Options &options,
+                                   const ProgressFn &progress);
 
     /**
      * @brief Send one request, return the response.

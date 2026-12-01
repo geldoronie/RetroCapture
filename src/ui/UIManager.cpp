@@ -13,6 +13,8 @@
 #endif
 #include "UIInfoPanel.h"
 #include "UIPreferences.h"
+#include "UIUpdate.h"
+#include "../update/Updater.h"
 #include "UISectionHeader.h"
 #include "UIShortcutsHelp.h"
 #include "../osd/QuickActionsOverlay.h"
@@ -90,6 +92,7 @@ UIManager::~UIManager()
 #endif
     m_infoWindow.reset();
     m_preferencesWindow.reset();
+    m_updateWindow.reset();
     m_fpsOverlay.reset();
     m_shortcutsHelpWindow.reset();
     m_connectionOverlay.reset();
@@ -303,6 +306,11 @@ bool UIManager::init(void *window)
 #endif
     m_infoWindow        = std::make_unique<UIInfoPanel>(this);
     m_preferencesWindow = std::make_unique<UIPreferences>(this);
+    m_updateWindow      = std::make_unique<UIUpdate>(this);
+    if (m_updateCheckOnStartup)
+    {
+        Updater::instance().checkAsync(/*userInitiated=*/false);
+    }
     // OSD layer (#68). Lives in src/osd/ — visual elements pinned to
     // viewport corners with no user-movable decoration, distinct from
     // the UI layer (src/ui/) which owns interactive windows.
@@ -791,6 +799,10 @@ void UIManager::render()
                     m_creditsWindow->setVisible(!visible);
                 }
             }
+            if (ImGui::MenuItem(T("menu.help.check_updates").c_str()))
+            {
+                showUpdateWindow(true);
+            }
             ImGui::EndMenu();
         }
         ImGui::EndMainMenuBar();
@@ -844,6 +856,7 @@ void UIManager::render()
 #endif
     if (m_infoWindow)        m_infoWindow->render();
     if (m_preferencesWindow) m_preferencesWindow->render();
+    if (m_updateWindow)      m_updateWindow->render();
     if (m_shortcutsHelpWindow) m_shortcutsHelpWindow->render();
     // m_quickActionsOverlay rendered earlier, above the m_uiVisible gate.
 
@@ -2887,6 +2900,10 @@ void UIManager::loadConfig()
             if (prefs.contains("trayMinimizeOnClose")) m_trayMinimizeOnClose = prefs["trayMinimizeOnClose"].get<bool>();
             if (prefs.contains("trayStartMinimized"))  m_trayStartMinimized  = prefs["trayStartMinimized"].get<bool>();
             if (prefs.contains("trayNotifications"))   m_trayNotifications   = prefs["trayNotifications"].get<bool>();
+            if (prefs.contains("updateCheckOnStartup"))
+                m_updateCheckOnStartup = prefs["updateCheckOnStartup"].get<bool>();
+            if (prefs.contains("updateSkippedVersion"))
+                m_updateSkippedVersion = prefs["updateSkippedVersion"].get<std::string>();
             // #68 — Quick actions widget visibility persists. Default
             // true so users discover the widget on first launch; once
             // they toggle it off via View, the choice survives across
@@ -3515,6 +3532,8 @@ void UIManager::saveConfig()
             {"trayMinimizeOnClose", m_trayMinimizeOnClose},
             {"trayStartMinimized",  m_trayStartMinimized},
             {"trayNotifications",   m_trayNotifications},
+            {"updateCheckOnStartup", m_updateCheckOnStartup},
+            {"updateSkippedVersion", m_updateSkippedVersion},
             {"quickActionsVisible",
              m_quickActionsOverlay ? m_quickActionsOverlay->isVisible()
                                   : m_quickActionsVisible},
@@ -4529,4 +4548,11 @@ int UIManager::fpsOverlayCornerFromName(const std::string &name)
     if (name == "bottom-left")  return 2;
     if (name == "bottom-right") return 3;
     return -1;
+}
+
+void UIManager::showUpdateWindow(bool startCheck)
+{
+    if (!m_updateWindow) return;
+    m_updateWindow->setVisible(true);
+    if (startCheck) Updater::instance().checkAsync(/*userInitiated=*/true);
 }
