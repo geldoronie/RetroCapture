@@ -372,6 +372,9 @@ void ChatClient::resolveAndConnect()
     ws->enableAutomaticReconnection();
     ws->setHandshakeTimeout(5);
 #if defined(_WIN32) && defined(ENABLE_HTTPS)
+    // #130 — IXWebSocket needs Winsock started (we never called
+    // ix::initNetSystem); share the HttpClient's process-wide init.
+    httpinternal::ensureNetInit();
     // #130 — IXWebSocket's "SYSTEM" CA mode on Windows only copies the
     // current user's ROOT store, which often lacks ISRG Root X1/X2.
     // Hand it the same trust set the HttpClient uses (bundled Mozilla

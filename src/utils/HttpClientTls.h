@@ -14,6 +14,7 @@
 // codebase uses — CMake defines it when OpenSSL is detected, which is
 // every shipping target.
 
+#include <cerrno>
 #include <cstdint>
 #include <cstdlib>
 #include <mutex>
@@ -136,26 +137,59 @@ namespace httpinternal
         return !out.host.empty();
     }
 
-    inline socket_t connectTcp(const UrlParts &u)
+    // #130 — Winsock must be started before any socket call. Only
+    // HTTPServer did it (and only while streaming), so with streaming
+    // off every outbound request (directory, chat, remote client) died
+    // in getaddrinfo with WSANOTINITIALISED. Started once per process,
+    // never cleaned up: WSAStartup/WSACleanup are reference counted, so
+    // HTTPServer's own pair can't tear this one down.
+    inline void ensureNetInit()
     {
+#ifdef _WIN32
+        static std::once_flag once;
+        std::call_once(once, []() {
+            WSADATA wsaData;
+            ::WSAStartup(MAKEWORD(2, 2), &wsaData);
+        });
+#endif
+    }
+
+    inline int lastSocketError()
+    {
+#ifdef _WIN32
+        return ::WSAGetLastError();
+#else
+        return errno;
+#endif
+    }
+
+    // `detail`, when given, gets the failing step and error code.
+    inline socket_t connectTcp(const UrlParts &u, std::string *detail = nullptr)
+    {
+        ensureNetInit();
         addrinfo hints{};
         hints.ai_family   = AF_UNSPEC;
         hints.ai_socktype = SOCK_STREAM;
         addrinfo *res = nullptr;
-        if (getaddrinfo(u.host.c_str(), u.port.c_str(), &hints, &res) != 0 || !res)
+        const int gai = getaddrinfo(u.host.c_str(), u.port.c_str(), &hints, &res);
+        if (gai != 0 || !res)
         {
+            if (detail) *detail = "DNS lookup error " + std::to_string(gai);
             return INVALID_SOCK;
         }
         socket_t sock = INVALID_SOCK;
+        int err = 0;
         for (addrinfo *p = res; p != nullptr; p = p->ai_next)
         {
             sock = ::socket(p->ai_family, p->ai_socktype, p->ai_protocol);
-            if (sock == INVALID_SOCK) continue;
+            if (sock == INVALID_SOCK) { err = lastSocketError(); continue; }
             if (::connect(sock, p->ai_addr, static_cast<int>(p->ai_addrlen)) == 0) break;
+            err = lastSocketError();
             closeSocket(sock);
             sock = INVALID_SOCK;
         }
         freeaddrinfo(res);
+        if (sock == INVALID_SOCK && detail) *detail = "socket error " + std::to_string(err);
         return sock;
     }
 
@@ -555,10 +589,11 @@ namespace httpinternal
                                      std::string &errOut)
     {
         Connection c;
-        c.sock = connectTcp(u);
+        std::string detail;
+        c.sock = connectTcp(u, &detail);
         if (c.sock == INVALID_SOCK)
         {
-            errOut = "connect to " + u.host + ":" + u.port + " failed";
+            errOut = "connect to " + u.host + ":" + u.port + " failed (" + detail + ")";
             return c;
         }
 #ifdef ENABLE_HTTPS
