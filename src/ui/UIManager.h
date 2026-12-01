@@ -37,6 +37,7 @@ class UIConfigurationVirtualCamera;
 class UIInfoPanel;
 class QuickActionsOverlay;
 class UIPreferences;
+class UIUpdate;
 class UICredits;
 class UIRemoteConnection;
 class UIDirectoryBrowser;
@@ -674,6 +675,14 @@ public:
     void setTrayStartMinimized(bool v)               { m_trayStartMinimized = v; }
     bool getTrayNotifications() const                { return m_trayNotifications; }
     void setTrayNotifications(bool v)                { m_trayNotifications = v; }
+    // In-app updates: check GitHub for a newer release at startup, and
+    // the release the user chose to skip (its popup stays quiet).
+    bool getUpdateCheckOnStartup() const             { return m_updateCheckOnStartup; }
+    void setUpdateCheckOnStartup(bool v)             { m_updateCheckOnStartup = v; }
+    const std::string &getUpdateSkippedVersion() const { return m_updateSkippedVersion; }
+    void setUpdateSkippedVersion(const std::string &v) { m_updateSkippedVersion = v; }
+    /// Open the update window and start a check (Help menu, Preferences).
+    void showUpdateWindow(bool startCheck);
     const std::string &getDirectoryStreamName() const { return m_directoryState.streamName; }
     void setDirectoryStreamName(const std::string &v) { m_directoryState.streamName = v; }
     // #84 — As of the profile unification, the directory's "host
@@ -1391,6 +1400,7 @@ private:
 #endif
     std::unique_ptr<class UIInfoPanel>              m_infoWindow;
     std::unique_ptr<class UIPreferences>            m_preferencesWindow;
+    std::unique_ptr<class UIUpdate>                 m_updateWindow;
     std::unique_ptr<class UIShortcutsHelp>          m_shortcutsHelpWindow;
     // OSD layer (#68) — lives in src/osd/, owned by UIManager since
     // it has the only natural place to hand them lifetime + state
@@ -1670,6 +1680,8 @@ private:
     bool        m_trayMinimizeOnClose     = true;
     bool        m_trayStartMinimized      = false;
     bool        m_trayNotifications       = false;
+    bool        m_updateCheckOnStartup    = true;
+    std::string m_updateSkippedVersion;
     // Phase 2.5c (#60): Cloudflare Tunnel sub-mode + Named-tunnel state.
 
     // Per-session telemetry counters mirrored from DirectoryClient

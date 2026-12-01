@@ -121,5 +121,22 @@ void UIPreferences::render()
 
     ImGui::EndDisabled();
 
+    // ── Updates ───────────────────────────────────────────────────
+    ui_section_header(T("preferences.updates").c_str());
+    bool updateOnStartup = m_uiManager->getUpdateCheckOnStartup();
+    if (ImGui::Checkbox(T("preferences.updates.on_startup").c_str(), &updateOnStartup))
+    {
+        m_uiManager->setUpdateCheckOnStartup(updateOnStartup);
+        m_uiManager->saveConfig();
+    }
+    if (ImGui::IsItemHovered())
+    {
+        ImGui::SetTooltip("%s", T("preferences.updates.on_startup.tip").c_str());
+    }
+    if (ImGui::Button(T("update.check_now").c_str()))
+    {
+        m_uiManager->showUpdateWindow(true);
+    }
+
     ImGui::End();
 }

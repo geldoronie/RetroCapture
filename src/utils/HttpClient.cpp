@@ -2,7 +2,13 @@
 #include "HttpClientTls.h"
 
 #include <cctype>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
+
+#ifndef RETROCAPTURE_VERSION
+#define RETROCAPTURE_VERSION "0.0.0-dev"
+#endif
 
 using httpinternal::Connection;
 using httpinternal::INVALID_SOCK;
@@ -163,7 +169,9 @@ HttpClient::Response HttpClient::send(Method method,
         req += ':';
         req += u.port;
     }
-    req += "\r\nConnection: close\r\nAccept: application/json\r\n";
+    req += "\r\nConnection: close\r\nUser-Agent: RetroCapture/" RETROCAPTURE_VERSION "\r\nAccept: ";
+    req += options.accept;
+    req += "\r\n";
     if (!jsonBody.empty())
     {
         req += "Content-Type: application/json\r\n";
@@ -233,6 +241,7 @@ HttpClient::Response HttpClient::send(Method method,
     }
     resp.body = isChunked ? decodeChunked(rawBody) : rawBody;
     resp.retryAfter = getHeaderValue(headers, "Retry-After");
+    resp.location   = getHeaderValue(headers, "Location");
     return resp;
 }
 
@@ -244,4 +253,173 @@ HttpClient::Response HttpClient::send(Method method,
     Options opts;
     opts.recvTimeoutMs = recvTimeoutMs;
     return send(method, url, jsonBody, opts);
+}
+
+namespace
+{
+    // fopen with a UTF-8 path (Windows' narrow fopen uses the ANSI code
+    // page, so a user folder like "C:\\Users\\João" would fail).
+    FILE *openUtf8(const std::string &path, const char *mode)
+    {
+#ifdef _WIN32
+        auto widen = [](const std::string &s) {
+            int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, nullptr, 0);
+            std::wstring w(n > 0 ? static_cast<size_t>(n) : 0, L'\0');
+            if (n > 0) MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, &w[0], n);
+            if (!w.empty()) w.pop_back();
+            return w;
+        };
+        return _wfopen(widen(path).c_str(), widen(mode).c_str());
+#else
+        return std::fopen(path.c_str(), mode);
+#endif
+    }
+
+    // Resolve a Location header against the URL that returned it.
+    std::string resolveLocation(const UrlParts &base, const std::string &loc)
+    {
+        if (loc.compare(0, 7, "http://") == 0 || loc.compare(0, 8, "https://") == 0)
+            return loc;
+        std::string origin = std::string(base.tls ? "https://" : "http://") + base.host;
+        if ((base.tls && base.port != "443") || (!base.tls && base.port != "80"))
+            origin += ":" + base.port;
+        if (loc.compare(0, 2, "//") == 0)
+            return std::string(base.tls ? "https:" : "http:") + loc;
+        if (!loc.empty() && loc[0] == '/') return origin + loc;
+        std::string dir = base.path.substr(0, base.path.rfind('/') + 1);
+        return origin + dir + loc;
+    }
+}
+
+HttpClient::DownloadResult HttpClient::download(const std::string &url,
+                                                const std::string &destPath,
+                                                const Options &options,
+                                                const ProgressFn &progress)
+{
+    DownloadResult res;
+    std::string current = url;
+
+    for (int hop = 0; hop <= 8; ++hop)
+    {
+        UrlParts u;
+        if (!parseHttpUrl(current, u))
+        {
+            res.error = "malformed URL: " + current;
+            return res;
+        }
+        std::string err;
+        Connection c = httpinternal::openConnection(u, options.insecureSkipVerify, err);
+        if (c.sock == INVALID_SOCK)
+        {
+            res.error = err;
+            return res;
+        }
+        setRecvTimeout(c.sock, options.recvTimeoutMs);
+
+        // HTTP/1.0 so the server never answers with a chunked body; the
+        // body is streamed straight to disk and only plain framing is
+        // handled here.
+        std::string req = "GET " + u.path + " HTTP/1.0\r\nHost: " + u.host;
+        if ((u.tls && u.port != "443") || (!u.tls && u.port != "80"))
+            req += ":" + u.port;
+        req += "\r\nUser-Agent: RetroCapture/" RETROCAPTURE_VERSION "\r\nAccept: ";
+        req += options.accept;
+        req += "\r\nConnection: close\r\n\r\n";
+        if (c.sendAll(req.data(), req.size()) < 0)
+        {
+            res.error = "send failed";
+            return res;
+        }
+
+        // Read the header block.
+        std::string head;
+        char buf[64 * 1024];
+        size_t sep = std::string::npos;
+        while (sep == std::string::npos)
+        {
+            int n = c.recvSome(buf, sizeof(buf));
+            if (n <= 0)
+            {
+                res.error = "connection closed before the response headers";
+                return res;
+            }
+            head.append(buf, static_cast<size_t>(n));
+            sep = head.find("\r\n\r\n");
+            if (sep == std::string::npos && head.size() > 64 * 1024)
+            {
+                res.error = "response headers too large";
+                return res;
+            }
+        }
+        const std::string headers = head.substr(0, sep);
+        std::string leftover = head.substr(sep + 4);
+
+        const size_t sp = headers.find(' ');
+        res.statusCode = sp == std::string::npos ? 0 : std::atoi(headers.c_str() + sp + 1);
+        if (res.statusCode == 301 || res.statusCode == 302 || res.statusCode == 303 ||
+            res.statusCode == 307 || res.statusCode == 308)
+        {
+            const std::string loc = getHeaderValue(headers, "Location");
+            if (loc.empty())
+            {
+                res.error = "redirect without a Location header";
+                return res;
+            }
+            current = resolveLocation(u, loc);
+            continue;
+        }
+        if (res.statusCode != 200)
+        {
+            res.error = "HTTP " + std::to_string(res.statusCode);
+            return res;
+        }
+
+        const std::string lenStr = getHeaderValue(headers, "Content-Length");
+        const uint64_t total = lenStr.empty() ? 0 : std::strtoull(lenStr.c_str(), nullptr, 10);
+
+        FILE *out = openUtf8(destPath, "wb");
+        if (!out)
+        {
+            res.error = "cannot write " + destPath;
+            return res;
+        }
+        bool failed = false;
+        auto write = [&](const char *data, size_t len) {
+            if (len && std::fwrite(data, 1, len, out) != len)
+            {
+                res.error = "write failed (disk full?)";
+                failed = true;
+                return;
+            }
+            res.bytes += len;
+            if (progress && !progress(res.bytes, total))
+            {
+                res.error = "cancelled";
+                failed = true;
+            }
+        };
+        write(leftover.data(), leftover.size());
+        while (!failed && (total == 0 || res.bytes < total))
+        {
+            int n = c.recvSome(buf, sizeof(buf));
+            if (n <= 0) break;
+            write(buf, static_cast<size_t>(n));
+        }
+        if (std::fclose(out) != 0 && !failed)
+        {
+            res.error = "write failed (disk full?)";
+            failed = true;
+        }
+        if (failed) return res;
+        if (total != 0 && res.bytes != total)
+        {
+            res.error = "download truncated (" + std::to_string(res.bytes) + " of " +
+                        std::to_string(total) + " bytes)";
+            return res;
+        }
+        res.ok = true;
+        return res;
+    }
+    res.error = "too many redirects";
+    return res;
 }

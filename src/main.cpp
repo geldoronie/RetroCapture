@@ -12,6 +12,7 @@
 #ifndef RETROCAPTURE_VERSION
 #define RETROCAPTURE_VERSION "0.0.0-dev"
 #endif
+#include "update/Updater.h"
 #include <nlohmann/json.hpp>
 #include <iomanip>
 #include <iostream>
@@ -40,6 +41,7 @@ void printUsage(const char *programName)
     std::cout << "  --test-audio-fragment-ms <n>  Test tone delivery fragment size (default 10)\n";
     std::cout << "  --remote-url <url>     Base URL of a remote RetroCapture server when --source remote\n";
     std::cout << "                         (e.g. http://host:8080). Client fetches /raw and /meta.\n";
+    std::cout << "  --update               Install the latest GitHub release of RetroCapture and exit.\n";
     std::cout << "  --browse-directory     Print the public stream directory listing and exit.\n";
     std::cout << "  --directory-url <url>  Override the directory service URL (default https://directory.retrocapture.com).\n";
     std::cout << "                         Used by --browse-directory and as the default for in-app browse.\n";
@@ -319,6 +321,11 @@ int main(int argc, char *argv[])
             // Phase 3 of #47: base URL of the remote RetroCapture server.
             // Client appends /raw (and /meta in Phase 4) by convention.
             remoteUrl = argv[++i];
+        }
+        else if (arg == "--update")
+        {
+            // One-shot: check GitHub, download, verify, install, exit.
+            return Updater::instance().runCli();
         }
         else if (arg == "--browse-directory")
         {
@@ -1181,8 +1188,15 @@ int main(int argc, char *argv[])
         LOG_INFO("Web portal started automatically");
     }
 
+    // "Restart and install" in the Update window quits through the same
+    // path as Ctrl+C; the staged update is applied once the app is down.
+    Updater::instance().setQuitHandler([]() { Application::requestQuit(); });
+
     app.run();
     app.shutdown();
+
+    Updater::instance().finishOnExit(argc, argv);
+    Updater::instance().shutdown();
 
     return 0;
 }
