@@ -46,7 +46,11 @@
   #include <openssl/ssl.h>
   #include <openssl/err.h>
   #include <openssl/x509.h>
+  #include <openssl/pem.h>
+  #include <openssl/bio.h>
+  #include <cstdio>
   #ifdef _WIN32
+    #include "Paths.h"
     // #130 — Windows has no /etc/ssl CA path, so we pull the OS trust
     // store into OpenSSL (see loadSystemCaBundle). crypt32 is already
     // linked on the Windows build. wincrypt.h #defines a handful of
@@ -195,6 +199,73 @@ namespace httpinternal
         return ::stat(path, &st) == 0 && S_ISDIR(st.st_mode);
     }
 
+#ifdef _WIN32
+    // #130 — Mozilla CA bundle (curl.se/ca/cacert.pem) shipped with the
+    // Windows build: <assets root>/assets/certs/cacert.pem.
+    inline std::string bundledCaFile()
+    {
+        return Paths::getReadOnlyAssetsDir() + "/assets/certs/cacert.pem";
+    }
+
+    // Calls fn(X509*) for every certificate in the OS ROOT and CA
+    // stores. The X509 is freed after fn returns.
+    template <typename Fn>
+    inline void forEachWindowsTrustedCert(Fn fn)
+    {
+        const wchar_t *sysStores[] = { L"ROOT", L"CA" };
+        for (const wchar_t *storeName : sysStores)
+        {
+            HCERTSTORE hStore = CertOpenSystemStoreW(0, storeName);
+            if (!hStore) continue;
+            PCCERT_CONTEXT pCtx = nullptr;
+            while ((pCtx = CertEnumCertificatesInStore(hStore, pCtx)) != nullptr)
+            {
+                if (!(pCtx->dwCertEncodingType & X509_ASN_ENCODING)) continue;
+                const unsigned char *der = pCtx->pbCertEncoded;
+                X509 *x = d2i_X509(nullptr, &der, static_cast<long>(pCtx->cbCertEncoded));
+                if (x)
+                {
+                    fn(x);
+                    X509_free(x);
+                }
+            }
+            CertCloseStore(hStore, 0);
+        }
+    }
+
+    // The same trust set as loadSystemCaBundle() on Windows, as one PEM
+    // string, for TLS stacks we don't own a SSL_CTX of (IXWebSocket's
+    // in-memory CA option, used by the chat). Empty if nothing loaded.
+    inline std::string windowsTrustPem()
+    {
+        std::string pem;
+        {
+            const std::string bundle = bundledCaFile();
+            FILE *f = std::fopen(bundle.c_str(), "rb");
+            if (f)
+            {
+                char buf[16384];
+                size_t n;
+                while ((n = std::fread(buf, 1, sizeof(buf), f)) > 0) pem.append(buf, n);
+                std::fclose(f);
+                if (!pem.empty() && pem.back() != '\n') pem += '\n';
+            }
+        }
+        forEachWindowsTrustedCert([&](X509 *x) {
+            BIO *bio = BIO_new(BIO_s_mem());
+            if (!bio) return;
+            if (PEM_write_bio_X509(bio, x) == 1)
+            {
+                char *data = nullptr;
+                long len = BIO_get_mem_data(bio, &data);
+                if (data && len > 0) pem.append(data, static_cast<size_t>(len));
+            }
+            BIO_free(bio);
+        });
+        return pem;
+    }
+#endif
+
     // Walks well-known CA bundle locations and loads the first one that
     // exists. Returns true on success.
     //
@@ -225,36 +296,36 @@ namespace httpinternal
 
 #ifdef _WIN32
         // #130 — Windows ships no /etc/ssl bundle and MXE/MinGW OpenSSL
-        // has no compiled-in CA path, so every HTTPS verify failed (the
-        // directory listing, /raw over TLS, the WSS chat). Pull the
-        // trusted roots straight from the OS certificate store (ROOT +
-        // CA) into OpenSSL's X509_STORE — always current, nothing to
-        // bundle or keep fresh.
+        // has no compiled-in CA path. Load both:
+        //  1. the OS certificate store (ROOT + CA), so roots added by the
+        //     user or by corporate policy keep working;
+        //  2. the Mozilla CA bundle shipped in assets/certs/cacert.pem.
+        // (1) alone was not enough (#139): Windows keeps only a few roots
+        // locally and fetches the rest on demand while CryptoAPI builds a
+        // chain. Enumerating the store never triggers that fetch, and
+        // Chrome / Edge / Firefox use their own root stores, so on many
+        // machines ISRG Root X1/X2 (our Let's Encrypt chain) is simply
+        // not there and every HTTPS verify failed.
+        // The bundle goes in first, into the still-empty store: some
+        // OpenSSL 1.1.x builds abort a file load on a cert that is
+        // already in the store. The OS certs are then added one by one
+        // and a duplicate just fails that single add.
         {
-            X509_STORE *store = SSL_CTX_get_cert_store(ctx);
             bool anyLoaded = false;
-            const wchar_t *sysStores[] = { L"ROOT", L"CA" };
-            for (const wchar_t *storeName : sysStores)
+            const std::string bundle = bundledCaFile();
+            if (fileExists(bundle.c_str()) &&
+                SSL_CTX_load_verify_locations(ctx, bundle.c_str(), nullptr) == 1)
             {
-                HCERTSTORE hStore = CertOpenSystemStoreW(0, storeName);
-                if (!hStore) continue;
-                PCCERT_CONTEXT pCtx = nullptr;
-                while ((pCtx = CertEnumCertificatesInStore(hStore, pCtx)) != nullptr)
-                {
-                    if (!(pCtx->dwCertEncodingType & X509_ASN_ENCODING)) continue;
-                    const unsigned char *der = pCtx->pbCertEncoded;
-                    X509 *x = d2i_X509(nullptr, &der, static_cast<long>(pCtx->cbCertEncoded));
-                    if (x)
-                    {
-                        if (store && X509_STORE_add_cert(store, x) == 1) anyLoaded = true;
-                        X509_free(x);
-                    }
-                }
-                CertCloseStore(hStore, 0);
+                anyLoaded = true;
             }
+            X509_STORE *store = SSL_CTX_get_cert_store(ctx);
+            forEachWindowsTrustedCert([&](X509 *x) {
+                if (store && X509_STORE_add_cert(store, x) == 1) anyLoaded = true;
+            });
+            ERR_clear_error(); // duplicate adds leave errors on the queue
             if (anyLoaded) return true;
             // else fall through — unlikely to find anything below on
-            // Windows, but harmless and lets SSL_CERT_FILE still work.
+            // Windows, but harmless.
         }
 #endif
 

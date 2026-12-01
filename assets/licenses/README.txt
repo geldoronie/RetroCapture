@@ -21,3 +21,14 @@ share/retrocapture/models/rife-v4.6/):
 
 The Vulkan loader is not linked: ncnn loads the system's (libvulkan.so.1,
 vulkan-1.dll, libvulkan.dylib / MoltenVK) at run time.
+
+
+Mozilla CA certificate bundle (#130)
+====================================
+
+assets/certs/cacert.pem is the Mozilla root certificate list as published
+by the curl project (https://curl.se/docs/caextract.html). The Windows
+build loads it, together with the OS certificate stores, to verify HTTPS
+connections (directory, chat, remote client). The certificate data comes
+from Mozilla NSS and is distributed under the Mozilla Public License 2.0
+(https://mozilla.org/MPL/2.0/); see the header of cacert.pem.
