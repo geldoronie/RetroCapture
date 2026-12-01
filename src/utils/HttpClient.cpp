@@ -128,10 +128,11 @@ HttpClient::Response HttpClient::send(Method method,
 #endif
 
     Connection c;
-    c.sock = connectTcp(u);
+    std::string connDetail;
+    c.sock = connectTcp(u, &connDetail);
     if (c.sock == INVALID_SOCK)
     {
-        resp.error = "connect to " + u.host + ":" + u.port + " failed";
+        resp.error = "connect to " + u.host + ":" + u.port + " failed (" + connDetail + ")";
         return resp;
     }
     setRecvTimeout(c.sock, options.recvTimeoutMs);

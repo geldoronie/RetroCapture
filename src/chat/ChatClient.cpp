@@ -6,6 +6,9 @@
 #include <ixwebsocket/IXWebSocket.h>
 #include <ixwebsocket/IXWebSocketMessage.h>
 #include <ixwebsocket/IXWebSocketMessageType.h>
+#if defined(_WIN32) && defined(ENABLE_HTTPS)
+#include "../utils/HttpClientTls.h" // windowsTrustPem() (#130)
+#endif
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
@@ -368,6 +371,24 @@ void ChatClient::resolveAndConnect()
     ws->setMaxWaitBetweenReconnectionRetries(30000);
     ws->enableAutomaticReconnection();
     ws->setHandshakeTimeout(5);
+#if defined(_WIN32) && defined(ENABLE_HTTPS)
+    // #130 — IXWebSocket needs Winsock started (we never called
+    // ix::initNetSystem); share the HttpClient's process-wide init.
+    httpinternal::ensureNetInit();
+    // #130 — IXWebSocket's "SYSTEM" CA mode on Windows only copies the
+    // current user's ROOT store, which often lacks ISRG Root X1/X2.
+    // Hand it the same trust set the HttpClient uses (bundled Mozilla
+    // CAs + OS ROOT/CA stores) as an in-memory PEM.
+    {
+        std::string pem = httpinternal::windowsTrustPem();
+        if (!pem.empty())
+        {
+            ix::SocketTLSOptions tls;
+            tls.caFile = std::move(pem);
+            ws->setTLSOptions(tls);
+        }
+    }
+#endif
 
     ws->setOnMessageCallback(
         [this](const std::unique_ptr<ix::WebSocketMessage> &m)
