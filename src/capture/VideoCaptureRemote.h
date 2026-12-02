@@ -284,6 +284,18 @@ private:
     std::atomic<bool> m_drainToLive{false};
     int64_t           m_drainStartWallUs = 0;
     int64_t           m_lastDecodeWallUs = 0;
+
+    // Back to live after a stall. A network hiccup leaves the audio clock
+    // behind the live anchor by the stall's length, and playing the
+    // backlog keeps that latency forever; hiccups add up until A/V falls
+    // out of the audio-locked window. captureLatestFrame() (render thread)
+    // times how long the clock has stayed too far behind and raises
+    // m_resyncRequested; the decode loop then runs resyncToLive().
+    std::atomic<bool> m_resyncRequested{false};
+    int64_t           m_behindSinceUs = 0; // render thread, under m_frameMutex
+    // Audio sink open retry throttle (decode thread): without an audio
+    // device the sink used to be reopened on every decoded audio frame.
+    int64_t           m_nextAudioOpenTryUs = 0;
     // PTS of the first video frame in microseconds. Lets the audio
     // path (which has its own stream timebase) translate its absolute
     // PTS into the same stream-origin-relative coordinate the video

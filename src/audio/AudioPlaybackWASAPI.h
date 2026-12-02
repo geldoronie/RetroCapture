@@ -29,10 +29,10 @@ struct IAudioClock;
  * critical because the video decode loop sits in av_read_frame the
  * rest of the time and can't afford an audio-side stall.
  *
- * getClockUs() reads IAudioClock::GetPosition() to find out how many
- * device frames have actually played, then subtracts that from the
- * total submitted to derive the timestamp currently emerging from
- * the speakers (the master A/V clock).
+ * getClockUs() takes the PTS at the end of the last submission and
+ * subtracts what is still waiting to be heard: our queue plus the
+ * device buffer (GetCurrentPadding). Silence the render thread pads
+ * with on an underrun therefore never counts as played audio.
  */
 class AudioPlaybackWASAPI : public IAudioPlayback
 {
@@ -73,19 +73,20 @@ private:
 
     // Producer/consumer queue between submit() and the render thread.
     // Float-interleaved; lengths in *frames* (not floats).
+    // Read from m_queueHead (in floats) instead of erasing the front on
+    // every render pass, which copied the whole rest of the queue each
+    // ~10 ms. The consumed prefix is compacted away once it dominates.
     mutable std::mutex   m_queueMutex;
-    std::vector<float>   m_queue;            // big circular-ish vector, drained from the front
+    std::vector<float>   m_queue;
+    size_t               m_queueHead = 0;
     std::atomic<bool>    m_running{false};
     std::thread          m_renderThread;
 
-    // Clock tracking: 'submitted frames' counts everything we've
-    // queued; 'firstQueuedPtsUs' is the PTS of the first frame still
-    // in the queue. Combined with IAudioClock's played-frames count
-    // they let us compute the PTS currently at the speakers.
+    // Clock tracking: PTS just past the last submitted frame. The PTS
+    // being heard is that minus the queued + device-buffered frames.
     mutable std::mutex m_clockMutex;
-    uint64_t           m_submittedFrames    = 0;
-    int64_t            m_firstSubmittedPtsUs = 0;
-    bool               m_anySubmitted       = false;
+    int64_t            m_lastSubmittedEndPtsUs = 0;
+    bool               m_anySubmitted          = false;
 };
 
 #endif // _WIN32

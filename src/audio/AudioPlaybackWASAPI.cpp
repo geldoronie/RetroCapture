@@ -31,6 +31,10 @@
 namespace
 {
     constexpr REFERENCE_TIME kBufferDurationHns = 50 * 10000; // 50 ms in 100-ns units
+    // Safety cap on the render queue. The remote client skips its own
+    // backlog (back-to-live) and the monitor trims to its target, so this
+    // only bounds memory and latency if nothing else does.
+    constexpr uint32_t kMaxQueuedMs = 1000;
 }
 
 AudioPlaybackWASAPI::AudioPlaybackWASAPI() = default;
@@ -182,11 +186,11 @@ void AudioPlaybackWASAPI::close()
     {
         std::lock_guard<std::mutex> lock(m_queueMutex);
         m_queue.clear();
+        m_queueHead = 0;
     }
     std::lock_guard<std::mutex> lock(m_clockMutex);
-    m_submittedFrames     = 0;
-    m_firstSubmittedPtsUs = 0;
-    m_anySubmitted        = false;
+    m_lastSubmittedEndPtsUs = 0;
+    m_anySubmitted          = false;
 }
 
 size_t AudioPlaybackWASAPI::submit(const float *interleaved,
@@ -211,47 +215,61 @@ size_t AudioPlaybackWASAPI::submit(const float *interleaved,
             for (size_t i = 0; i < floats; ++i)
                 m_queue.push_back(interleaved[i] * gain);
         }
+        // Bound the queue: drop the oldest audio past kMaxQueuedMs.
+        const size_t maxFloats = static_cast<size_t>(m_sampleRate) * kMaxQueuedMs / 1000 * m_channels;
+        const size_t queued    = m_queue.size() - m_queueHead;
+        if (maxFloats > 0 && queued > maxFloats)
+        {
+            m_queueHead += queued - maxFloats;
+        }
+        // Compact once the consumed prefix outweighs the live data.
+        if (m_queueHead > 0 && m_queueHead >= m_queue.size() - m_queueHead)
+        {
+            m_queue.erase(m_queue.begin(), m_queue.begin() + static_cast<std::ptrdiff_t>(m_queueHead));
+            m_queueHead = 0;
+        }
     }
     {
         std::lock_guard<std::mutex> lock(m_clockMutex);
-        if (!m_anySubmitted)
-        {
-            m_firstSubmittedPtsUs = firstPtsUs;
-            m_anySubmitted        = true;
-        }
-        m_submittedFrames += sampleCount;
+        m_lastSubmittedEndPtsUs = firstPtsUs +
+                                  static_cast<int64_t>(sampleCount) * 1'000'000LL / static_cast<int64_t>(m_sampleRate);
+        m_anySubmitted          = true;
     }
     return sampleCount;
 }
 
 int64_t AudioPlaybackWASAPI::getClockUs() const
 {
-    if (!m_audioClock) return 0;
-    std::lock_guard<std::mutex> lock(m_clockMutex);
-    if (!m_anySubmitted) return 0;
-
-    UINT64 position = 0, frequency = 0;
-    HRESULT hr1 = m_audioClock->GetPosition(&position, nullptr);
-    HRESULT hr2 = m_audioClock->GetFrequency(&frequency);
-    if (FAILED(hr1) || FAILED(hr2) || frequency == 0) return m_firstSubmittedPtsUs;
-
-    // position / frequency = seconds played since the stream started.
-    const int64_t playedUs = static_cast<int64_t>((position * 1'000'000ULL) / frequency);
-    return m_firstSubmittedPtsUs + playedUs;
+    if (!m_audioClient || m_sampleRate == 0) return 0;
+    int64_t endPtsUs = 0;
+    {
+        std::lock_guard<std::mutex> lock(m_clockMutex);
+        if (!m_anySubmitted) return 0;
+        endPtsUs = m_lastSubmittedEndPtsUs;
+    }
+    // Everything submitted but not heard yet: our queue plus the frames
+    // still in the device buffer. Unlike the device position (which also
+    // counts the silence played before the first submit and on every
+    // underrun), this never runs ahead of the audio actually heard.
+    UINT32 padding = 0;
+    if (FAILED(m_audioClient->GetCurrentPadding(&padding))) padding = 0;
+    const uint64_t pendingFrames = static_cast<uint64_t>(queuedFrames()) + padding;
+    const int64_t clock = endPtsUs - static_cast<int64_t>(pendingFrames * 1'000'000ULL / m_sampleRate);
+    return clock > 0 ? clock : 0;
 }
 
 size_t AudioPlaybackWASAPI::queuedFrames() const
 {
     std::lock_guard<std::mutex> lock(m_queueMutex);
-    return m_channels ? m_queue.size() / m_channels : 0;
+    return m_channels ? (m_queue.size() - m_queueHead) / m_channels : 0;
 }
 
 size_t AudioPlaybackWASAPI::discardQueuedFrames(size_t frames)
 {
     std::lock_guard<std::mutex> lock(m_queueMutex);
     if (!m_channels) return 0;
-    const size_t n = std::min(frames, m_queue.size() / m_channels);
-    m_queue.erase(m_queue.begin(), m_queue.begin() + n * m_channels);
+    const size_t n = std::min(frames, (m_queue.size() - m_queueHead) / m_channels);
+    m_queueHead += n * m_channels;
     return n;
 }
 
@@ -261,11 +279,11 @@ void AudioPlaybackWASAPI::flush()
     {
         std::lock_guard<std::mutex> lock(m_queueMutex);
         m_queue.clear();
+        m_queueHead = 0;
     }
     std::lock_guard<std::mutex> lock(m_clockMutex);
-    m_submittedFrames     = 0;
-    m_firstSubmittedPtsUs = 0;
-    m_anySubmitted        = false;
+    m_lastSubmittedEndPtsUs = 0;
+    m_anySubmitted          = false;
 }
 
 void AudioPlaybackWASAPI::renderThreadFn()
@@ -292,11 +310,16 @@ void AudioPlaybackWASAPI::renderThreadFn()
         size_t floatsCopied = 0;
         {
             std::lock_guard<std::mutex> lock(m_queueMutex);
-            floatsCopied = std::min(floatsNeeded, m_queue.size());
+            floatsCopied = std::min(floatsNeeded, m_queue.size() - m_queueHead);
             if (floatsCopied > 0)
             {
-                std::memcpy(dst, m_queue.data(), floatsCopied * sizeof(float));
-                m_queue.erase(m_queue.begin(), m_queue.begin() + floatsCopied);
+                std::memcpy(dst, m_queue.data() + m_queueHead, floatsCopied * sizeof(float));
+                m_queueHead += floatsCopied;
+            }
+            if (m_queueHead == m_queue.size())
+            {
+                m_queue.clear(); // keeps capacity; no copy
+                m_queueHead = 0;
             }
         }
         // Pad with silence if the queue ran short — keeps the hardware

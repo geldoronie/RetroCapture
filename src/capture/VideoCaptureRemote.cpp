@@ -342,6 +342,12 @@ bool VideoCaptureRemote::ensureAudioOutput()
     // next decoded frame.
     if (rate == 0 || channels == 0) return false;
 
+    // Don't hammer a missing / failing audio device: retry every few
+    // seconds instead of on every decoded audio frame.
+    const int64_t nowUs = std::chrono::duration_cast<std::chrono::microseconds>(
+                              std::chrono::steady_clock::now().time_since_epoch()).count();
+    if (nowUs < m_nextAudioOpenTryUs) return false;
+
     // Open the system sink at the decoder's native format. Shared-mode
     // WASAPI / PulseAudio both auto-resample to the device config.
 #ifdef __linux__
@@ -353,8 +359,9 @@ bool VideoCaptureRemote::ensureAudioOutput()
 #endif
     if (!m_audioPlayback || !m_audioPlayback->open(rate, channels))
     {
-        LOG_WARN("VideoCaptureRemote: audio playback open failed — continuing video-only");
+        LOG_WARN("VideoCaptureRemote: audio playback open failed — continuing video-only, retrying in 5 s");
         m_audioPlayback.reset();
+        m_nextAudioOpenTryUs = nowUs + 5'000'000;
         return false;
     }
 
@@ -642,6 +649,30 @@ bool VideoCaptureRemote::captureLatestFrame(Frame &frame)
                              std::to_string(kMaxQueued));
                 }
             }
+            // Back to live: a stall (network hiccup, tunnel buffering) leaves
+            // the audio clock behind the live anchor by the stall's length,
+            // and nothing ever skips that backlog, so each hiccup adds
+            // latency for the rest of the session. Once the clock has stayed
+            // more than kBehindUs behind for kBehindForUs, ask the decode
+            // thread to drop the backlog and re-anchor at the live edge.
+            constexpr int64_t kBehindUs    = 200'000;
+            constexpr int64_t kBehindForUs = 2'000'000;
+            if (drift < -kBehindUs)
+            {
+                if (m_behindSinceUs == 0) m_behindSinceUs = nowWallUs;
+                else if (nowWallUs - m_behindSinceUs >= kBehindForUs && !m_resyncRequested.load())
+                {
+                    LOG_INFO("VideoCaptureRemote: audio " + std::to_string(-drift / 1000) +
+                             " ms behind live for " + std::to_string((nowWallUs - m_behindSinceUs) / 1000) +
+                             " ms — skipping the backlog");
+                    m_resyncRequested.store(true);
+                    m_behindSinceUs = 0;
+                }
+            }
+            else
+            {
+                m_behindSinceUs = 0;
+            }
             if (locked)
             {
                 nowWallUs = audioNowWall;
@@ -873,6 +904,14 @@ void VideoCaptureRemote::decodeLoop()
             LOG_INFO(std::string("VideoCaptureRemote: ") +
                      (m_everReceivedFrame.load() ? "reconnected to " : "connected to ") +
                      m_url);
+        }
+
+        // Back to live requested by the render thread (audio fell behind
+        // after a stall): flush the sink, drop queued video and drain the
+        // buffered backlog until decode reaches the live edge again.
+        if (m_resyncRequested.exchange(false))
+        {
+            resyncToLive();
         }
 
         int rc = av_read_frame(m_formatCtx, packet);
