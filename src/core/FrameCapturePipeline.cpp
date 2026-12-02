@@ -597,6 +597,27 @@ bool FrameCapturePipeline::renderPass(const PassSpec &spec)
         uint32_t wantW = m_app.m_logicalCaptureWidth;
         uint32_t wantH = m_app.m_logicalCaptureHeight;
         const bool remoteSource = m_app.m_ui && m_app.m_ui->getSourceType() == UIManager::SourceType::Remote;
+        // Screen source: the picture is the chosen screen region at its own
+        // size. The logical resolution belongs to the capture device (e.g.
+        // 800x600 picked for a capture card) and must not squeeze it.
+        const bool screenSource = m_app.m_ui && m_app.m_ui->getSourceType() == UIManager::SourceType::Screen;
+        if (screenSource)
+        {
+            wantW = wantH = 0;
+            // Keep the capture info (Info panel, /meta) on the live region
+            // size: it is only known once frames arrive, and changes with
+            // the region.
+            if (m_app.m_capture)
+            {
+                const uint32_t liveW = m_app.m_capture->getWidth();
+                const uint32_t liveH = m_app.m_capture->getHeight();
+                if (liveW > 0 && liveH > 0 &&
+                    (liveW != m_app.m_ui->getActualCaptureWidth() || liveH != m_app.m_ui->getActualCaptureHeight()))
+                {
+                    m_app.m_ui->setCaptureInfo(liveW, liveH, m_app.m_captureFps, m_app.m_devicePath);
+                }
+            }
+        }
         if (remoteSource)
         {
             wantW = wantH = 0;
