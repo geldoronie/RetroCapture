@@ -1,6 +1,7 @@
 #include "FrameCapturePipeline.h"
 #include "../renderer/AreaDownscaler.h"
 #include "../utils/LoopProfiler.h"
+#include "../utils/MainThreadWatchdog.h"
 #include "Application.h"
 #include "../utils/Logger.h"
 #include "../utils/Paths.h"
@@ -515,6 +516,7 @@ bool FrameCapturePipeline::renderAndDistributeFrame()
 
 bool FrameCapturePipeline::renderPass(const PassSpec &spec)
 {
+    MainThreadWatchdog::phase("renderPass (shader, readback for stream/record/virtcam)");
     // #247 — one render of a source frame through the shader chain to the
     // window (spec.window) and/or the outputs the spec selects. With every
     // output selected and the live frame this is the pre-#247 body as is.
@@ -801,6 +803,7 @@ bool FrameCapturePipeline::renderPass(const PassSpec &spec)
         }
         {
             LoopProfiler::Scope prof(LoopProfiler::Swap);
+            MainThreadWatchdog::phase("swapBuffers");
             m_app.m_window->swapBuffers();
         }
         return true;
@@ -1936,6 +1939,7 @@ bool FrameCapturePipeline::renderPass(const PassSpec &spec)
 
 bool FrameCapturePipeline::finishFrame()
 {
+    MainThreadWatchdog::phase("finishFrame");
     auto streamManager = m_app.m_streamManager.get();
     if (m_app.m_ui && streamManager && streamManager->isActive())
     {
@@ -2051,6 +2055,7 @@ bool FrameCapturePipeline::finishFrame()
     // Render UI (after capturing capture area)
     if (m_app.m_ui)
     {
+        MainThreadWatchdog::phase("ui.render");
         m_app.m_ui->render();
         // IMPORTANT: endFrame() must be called BEFORE swapBuffers()
         // so UI is rendered to correct buffer
@@ -2062,6 +2067,7 @@ bool FrameCapturePipeline::finishFrame()
     {
         {
             LoopProfiler::Scope prof(LoopProfiler::Swap);
+            MainThreadWatchdog::phase("swapBuffers");
             m_app.m_window->swapBuffers();
         }
     }
