@@ -1018,6 +1018,14 @@ void UICallbackWiring::wireRecordingCallbacks()
                 // CRITICAL: Use actual capture FPS to prevent video appearing sped up
                 settings.width = m_app.m_captureWidth;
                 settings.height = m_app.m_captureHeight;
+                // Screen source: record the screen region at its real size,
+                // not the capture device's resolution.
+                if (m_app.m_ui->getSourceType() == UIManager::SourceType::Screen && m_app.m_capture &&
+                    m_app.m_capture->getWidth() > 0 && m_app.m_capture->getHeight() > 0)
+                {
+                    settings.width = m_app.m_capture->getWidth();
+                    settings.height = m_app.m_capture->getHeight();
+                }
                 settings.fps = m_app.m_captureFps; // Use actual capture FPS, not UI setting
                 // #247 — frame generation feeding the recording: record the
                 // output timeline (N x the capture rate), not the source.

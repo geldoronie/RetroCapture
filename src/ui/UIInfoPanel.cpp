@@ -56,9 +56,13 @@ void UIInfoPanel::renderCaptureInfo()
     const std::string device = m_uiManager->getCaptureDevice();
     ImGui::Text("%s: %s", T("info.capture.device").c_str(),
                 device.empty() ? "(none)" : device.c_str());
+    // Screen source: show the region's real size, not the capture device's
+    // resolution setting.
+    const bool screen = m_uiManager->getSourceType() == UIManager::SourceType::Screen &&
+                        m_uiManager->getActualCaptureWidth() > 0;
     ImGui::Text("%s: %ux%u", T("info.capture.resolution").c_str(),
-                m_uiManager->getCaptureWidth(),
-                m_uiManager->getCaptureHeight());
+                screen ? m_uiManager->getActualCaptureWidth() : m_uiManager->getCaptureWidth(),
+                screen ? m_uiManager->getActualCaptureHeight() : m_uiManager->getCaptureHeight());
     ImGui::Text("%s: %u", T("info.capture.fps").c_str(),
                 m_uiManager->getCaptureFps());
 }

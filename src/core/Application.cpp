@@ -749,6 +749,16 @@ bool Application::reconfigureCapture(uint32_t width, uint32_t height, uint32_t f
         return false;
     }
 
+    // Screen source: the size is the screen region's, not a capture mode.
+    // A resolution from a preset or the API must not reopen the screen
+    // session nor overwrite the capture device's resolution.
+    if (m_ui && m_ui->getSourceType() == UIManager::SourceType::Screen)
+    {
+        LOG_INFO("Screen source: ignoring capture resolution " + std::to_string(width) + "x" +
+                 std::to_string(height) + " (the screen region sets the size)");
+        return false;
+    }
+
     LOG_INFO("Reconfiguring capture: " + std::to_string(width) + "x" +
              std::to_string(height) + " @ " + std::to_string(fps) + "fps");
 
