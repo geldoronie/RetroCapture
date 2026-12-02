@@ -90,6 +90,7 @@
 #include <thread>
 #include <chrono>
 #include "../utils/LoopProfiler.h"
+#include "../utils/MainThreadWatchdog.h"
 
 // swscale removed - resize is now done in encoding (HTTPTSStreamer)
 
@@ -1794,6 +1795,10 @@ void Application::run()
         m_shaderEngine->setViewport(currentWidth, currentHeight);
     }
 
+    // Logs (with the phase, and the stack on Windows) when the main thread
+    // stays in one step for more than 2 s, e.g. a "Not responding" window.
+    MainThreadWatchdog::start();
+
     while (!m_window->shouldClose() && !s_quitRequested.load())
     {
         // Per-iteration stage timing, logged every 10 s (LoopProfiler).
@@ -1817,14 +1822,33 @@ void Application::run()
 
         // Phase 4 of #47: drain pending remote /meta deltas onto this
         // thread before any GL work. Cheap when nothing pending.
+        // Test hook for the watchdog: RETROCAPTURE_TEST_MAIN_STALL_MS=N
+        // blocks the main thread once, for N ms, 5 s into the loop.
+        {
+            static const int64_t stallMs = [] {
+                const char *v = std::getenv("RETROCAPTURE_TEST_MAIN_STALL_MS");
+                return v ? std::atoll(v) : 0LL;
+            }();
+            static const int64_t loopStartUs = MainThreadWatchdog::nowUs();
+            static bool stalledOnce = false;
+            if (stallMs > 0 && !stalledOnce && MainThreadWatchdog::nowUs() - loopStartUs > 5'000'000)
+            {
+                stalledOnce = true;
+                MainThreadWatchdog::phase("test stall (RETROCAPTURE_TEST_MAIN_STALL_MS)");
+                std::this_thread::sleep_for(std::chrono::milliseconds(stallMs));
+            }
+        }
+        MainThreadWatchdog::phase("applyPendingRemoteMeta");
         m_remoteManager->applyPendingRemoteMeta();
 
         // Phase 2 of #49: reconcile the public-directory publish state
         // with whatever the UI toggle currently says. Cheap when no
         // transition is needed (just compares two booleans and a few
         // strings).
+        MainThreadWatchdog::phase("syncDirectoryClient");
         syncDirectoryClient();
 #if defined(__linux__) || defined(_WIN32) || defined(__APPLE__)
+        MainThreadWatchdog::phase("syncVirtualCamera");
         syncVirtualCamera();
 #endif
         // Cursor visibility tracks BOTH UIManager::isVisible() and the
@@ -1836,12 +1860,14 @@ void Application::run()
         // free.
         updateCursorVisibility();
 
+        MainThreadWatchdog::phase("pollEvents");
         m_window->pollEvents();
 
         // #86 — drain tray events (menu clicks / activation) on this
         // thread, then refresh the menu labels/enabled if state moved.
         if (m_tray)
         {
+            MainThreadWatchdog::phase("tray");
             m_tray->pump();
             refreshTrayMenu();
         }
@@ -1869,6 +1895,7 @@ void Application::run()
         }
 
         // Process pending preset applications (from API threads)
+        MainThreadWatchdog::phase("pendingPresets/resolution");
         {
             std::lock_guard<std::mutex> lock(m_presetQueueMutex);
             while (!m_pendingPresets.empty())
@@ -1911,9 +1938,11 @@ void Application::run()
         // IMPORTANT: Process PulseAudio mainloop whenever audio is open
         // This is critical to prevent PulseAudio from freezing system audio
         // The mainloop needs to be processed regularly, even without active streaming
+        MainThreadWatchdog::phase("processAudioCapture");
         processAudioCapture();
 
         // Process keyboard input (F12 to toggle UI)
+        MainThreadWatchdog::phase("ui.beginFrame");
         handleKeyInput();
 
         // Start ImGui frame
@@ -2021,6 +2050,7 @@ void Application::run()
                     }
                     {
                         LoopProfiler::Scope prof(LoopProfiler::Capture);
+                        MainThreadWatchdog::phase("captureFrame");
                         newFrame = m_frameProcessor->processFrame(m_capture.get());
                     }
 
@@ -2050,6 +2080,7 @@ void Application::run()
             bool presented = false;
             {
                 LoopProfiler::Scope prof(LoopProfiler::Render);
+                MainThreadWatchdog::phase("renderAndDistributeFrame");
                 presented = m_pipeline->renderAndDistributeFrame();
             }
             if (presented)
@@ -2082,6 +2113,7 @@ void Application::run()
             // This avoids the error "Forgot to call Render() or EndFrame()"
             if (m_ui)
             {
+                MainThreadWatchdog::phase("ui.render (no frame)");
                 m_ui->render();
                 m_ui->endFrame();
             }
@@ -2090,8 +2122,10 @@ void Application::run()
             // But check if window is still valid first
             if (m_window && !m_window->shouldClose())
             {
+                MainThreadWatchdog::phase("swapBuffers (no frame)");
                 m_window->swapBuffers();
             }
+            MainThreadWatchdog::phase("frame pacing");
 
             // Remote-source render pacing: when this client is consuming a
             // remote /raw stream, there's no point iterating faster than
@@ -2171,6 +2205,7 @@ void Application::run()
         }
     }
 
+    MainThreadWatchdog::stop();
     LOG_INFO("Loop principal encerrado");
 }
 
