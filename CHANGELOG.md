@@ -15,6 +15,56 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.10.2-alpha] - 2026-12-01
+
+Twentieth alpha release: a hotfix for HTTPS on Windows, and in-app updates
+so the next releases no longer need a manual download.
+
+### Added
+
+- **Auto-update from GitHub releases** (#280).
+  - At startup (switchable in Preferences → Updates) and from Help → Check
+    for updates, RetroCapture asks GitHub for the latest release. When the
+    API rate limit is hit, it falls back to the `releases/latest` redirect,
+    without the release notes.
+  - A newer release opens a window once, with the notes and *Download and
+    install*, *Skip this version* and *Later*.
+  - The package for the running platform is downloaded and checked against
+    the release's `SHA256SUMS` before anything is replaced.
+  - *Restart and install*:
+    - **Windows:** the installer runs silently into the same folder after
+      RetroCapture exits (one UAC prompt), then the app starts again;
+    - **Linux AppImage:** the file is replaced in place;
+    - **macOS:** the `.app` bundle is replaced;
+    - **Linux ARM:** the folder is swapped, and the old one is kept as
+      `<folder>.previous` so custom files can be copied back.
+  - Installs the updater can't replace (a system package, a build tree, a
+    translocated macOS app, a read-only folder) get a link to the release
+    page instead.
+  - `retrocapture --update` checks, downloads and installs from a terminal
+    (exit 0 = updated or up to date, 1 = failed, 2 = manual install needed).
+  - Only works from 0.10.2 on: 0.10.1 and earlier need one manual update.
+
+### Fixed
+
+- **HTTPS failed on many Windows machines** (#130): server directory, chat
+  and remote client.
+  - Windows only keeps a few root certificates locally and fetches the rest
+    on demand, so ISRG Root X1/X2 (Let's Encrypt) were often missing. The
+    installer now ships the Mozilla CA bundle and adds the system store on
+    top of it, which keeps user and corporate roots.
+  - Winsock was only started by the streaming server, so with streaming off
+    every outbound connection failed with "connect to host:443 failed".
+    It now starts for outbound requests too, and connection errors name the
+    step and the error code.
+
+### Known limitations
+
+- **RIFE is not available on the ARM builds**; Motion is.
+- **A laptop client receiving 1080p can freeze**; under investigation.
+
+---
+
 ## [0.10.1-alpha] - 2026-11-25
 
 Nineteenth alpha release, a follow-up to the image pipeline. RIFE frame
