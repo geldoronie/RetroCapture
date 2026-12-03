@@ -15,6 +15,61 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.10.3-alpha] - 2026-12-02
+
+Twenty-first alpha release: fixes for long remote-client sessions and the
+screen source, plus a watchdog to find out where a frozen window is stuck.
+The first release that 0.10.2 can install with the in-app updater.
+
+### Fixed
+
+- **The remote client got worse the longer it stayed connected** (#285).
+  - A network hiccup (for example tunnel buffering) left the audio clock
+    behind live by the stall's length, and the backlog was always played
+    in full. Each hiccup added latency for the rest of the session, and
+    past 500 ms A/V fell out of sync. When the audio stays more than
+    200 ms behind live for 2 s, the client now drops the backlog and
+    re-anchors at the live edge.
+  - Windows: the audio queue had no limit and was drained by copying the
+    whole remaining queue every ~10 ms, so the client got heavier as the
+    backlog grew. It now reads through an index and is capped at 1 s.
+  - Windows: the audio clock counted the silence played before the first
+    sample and on every underrun, so it ran ahead (a constant +400 ms in
+    the `A/V offset` log line) and video was shown with no jitter buffer.
+    It now subtracts what is still queued and in the device buffer, like
+    the Linux sink.
+  - Without an audio device, the client reopened the sink on every audio
+    frame (~800 failed attempts in 20 s); it now retries every 5 s.
+- **The Screen source used the capture card's resolution** (#283). With
+  the card set to e.g. 800x600, the screen region was squeezed to that
+  size before the shader, a screen recording was encoded at it, and the
+  Info panel showed it. The screen source's size now comes only from the
+  chosen region, and a resolution from a preset or the API no longer
+  reopens the screen session.
+
+### Added
+
+- **Main-thread watchdog** (#287): when the main thread stays in one step
+  for more than 2 s, the log names the step (`Main thread stalled for …
+  in '<step>'`), repeats every 10 s while it lasts, and logs how long it
+  lasted. On Windows the warning carries the main thread's call stack,
+  which `tools/resolve-windows-stack.py` turns into function names with
+  the release's `retrocapture.exe`. Aimed at Windows clients reported as
+  "Not responding".
+
+### Known limitations
+
+- **RIFE is not available on the ARM builds**; Motion is.
+- **The cause of the Windows client "Not responding" freeze is still
+  unknown**; the watchdog above is there to find it.
+
+### Tooling
+
+- `RETROCAPTURE_TEST_MAIN_STALL_MS=N` blocks the main thread once for N ms
+  to exercise the watchdog.
+
+---
+
 ## [0.10.2-alpha] - 2026-12-01
 
 Twentieth alpha release: a hotfix for HTTPS on Windows, and in-app updates
